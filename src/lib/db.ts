@@ -6,12 +6,17 @@ export interface Entry {
   updatedAt: number;
   content: unknown; // Tiptap JSON
   wordCount: number;
+  pinned?: boolean;
+  tags?: string[];
 }
+
+export type TaskRecurrence = "daily" | "weekly" | "monthly" | null;
 
 export interface Task {
   id?: number;
   text: string;
   dueDate: string | null; // ISO date or null
+  recurrence?: TaskRecurrence;
   completed: boolean;
   completedAt: number | null;
   createdAt: number;
@@ -148,6 +153,9 @@ export class CommonplaceDB extends Dexie {
       habitLogs: "++id, habitId, date, &[habitId+date]",
       moods: "++id, &date, createdAt",
       reflections: "++id, &date, createdAt",
+    });
+    this.version(6).stores({
+      entries: "++id, createdAt, updatedAt, *tags",
     });
   }
 }

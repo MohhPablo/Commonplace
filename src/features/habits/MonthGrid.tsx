@@ -2,13 +2,20 @@ interface MonthGridProps {
   year: number;
   month: number; // 0-indexed
   doneDates: Set<string>; // day keys completed
+  onToggleDate?: (dateKey: string) => void;
 }
 
 /**
  * Calendar-style completion view (spec §5.4): completed days fill with the
  * section tint, like a Fitness activity calendar; today is outlined.
+ * When onToggleDate is provided, past and current dates are tappable.
  */
-export function MonthGrid({ year, month, doneDates }: MonthGridProps) {
+export function MonthGrid({
+  year,
+  month,
+  doneDates,
+  onToggleDate,
+}: MonthGridProps) {
   const first = new Date(year, month, 1);
   const startWeekday = first.getDay(); // 0 = Sun
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -39,10 +46,27 @@ export function MonthGrid({ year, month, doneDates }: MonthGridProps) {
         if (d === null) return <div key={`b-${i}`} />;
         const key = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
         const done = doneDates.has(key);
+        const isFuture = key > todayStr;
+        if (onToggleDate && !isFuture) {
+          return (
+            <button
+              key={key}
+              type="button"
+              className="month-day is-interactive"
+              data-done={done}
+              data-today={key === todayStr}
+              aria-pressed={done}
+              aria-label={`${done ? "Completed" : "Mark done"} ${key}`}
+              onClick={() => onToggleDate(key)}
+            >
+              {d}
+            </button>
+          );
+        }
         return (
           <div
             key={key}
-            className="month-day"
+            className={`month-day ${isFuture ? "is-future" : ""}`}
             data-done={done}
             data-today={key === todayStr}
             role={done ? "img" : undefined}

@@ -10,11 +10,17 @@ import { clearBadge } from "./badge";
  */
 
 const AUTH_KEY = "authHash";
+const THROTTLE_KEY = "authThrottle";
 const ITERATIONS = 100_000;
 
 interface StoredHash {
   salt: number[];
   hash: number[];
+}
+
+export interface LockThrottle {
+  attempts: number;
+  lockedUntil: number;
 }
 
 async function derive(
@@ -56,6 +62,7 @@ export async function setPassword(password: string): Promise<void> {
   await db.transaction("rw", db.meta, async () => {
     const existing = await db.meta.where("key").equals(AUTH_KEY).first();
     await db.meta.put({ ...existing, key: AUTH_KEY, value });
+    await db.meta.where("key").equals(THROTTLE_KEY).delete();
   });
 }
 
@@ -72,7 +79,32 @@ export async function verifyPassword(password: string): Promise<boolean> {
 }
 
 export async function clearPassword(): Promise<void> {
-  await db.meta.where("key").equals(AUTH_KEY).delete();
+  await db.transaction("rw", db.meta, async () => {
+    await db.meta.where("key").equals(AUTH_KEY).delete();
+    await db.meta.where("key").equals(THROTTLE_KEY).delete();
+  });
+}
+
+export async function getLockThrottle(): Promise<LockThrottle> {
+  const row = await db.meta.where("key").equals(THROTTLE_KEY).first();
+  if (!row || typeof row.value !== "object" || !row.value)
+    return { attempts: 0, lockedUntil: 0 };
+  const val = row.value as Partial<LockThrottle>;
+  return {
+    attempts: typeof val.attempts === "number" ? val.attempts : 0,
+    lockedUntil: typeof val.lockedUntil === "number" ? val.lockedUntil : 0,
+  };
+}
+
+export async function saveLockThrottle(throttle: LockThrottle): Promise<void> {
+  await db.transaction("rw", db.meta, async () => {
+    const existing = await db.meta.where("key").equals(THROTTLE_KEY).first();
+    await db.meta.put({ ...existing, key: THROTTLE_KEY, value: throttle });
+  });
+}
+
+export async function clearLockThrottle(): Promise<void> {
+  await db.meta.where("key").equals(THROTTLE_KEY).delete();
 }
 
 /** Wipe all local data (last resort for a forgotten password). */
@@ -83,4 +115,9 @@ export async function resetAllData(): Promise<void> {
     await Promise.all(db.tables.map((table) => table.clear()));
   });
   await clearBadge();
+  try {
+    localStorage.removeItem("commonplace:theme");
+  } catch {
+    /* ignore */
+  }
 }

@@ -8,8 +8,16 @@ import {
   isPasswordSet,
   resetAllData,
 } from "../src/lib/auth";
-import { exportData, importData, validateBackup } from "../src/lib/backup";
-import { toggleToday } from "../src/lib/habits";
+import {
+  exportData,
+  importData,
+  validateBackup,
+  encryptBackup,
+  decryptBackup,
+  isEncryptedBackup,
+} from "../src/lib/backup";
+import { entryToMarkdown } from "../src/lib/entryText";
+import { toggleToday, toggleOnDate } from "../src/lib/habits";
 import { getSetting, setSetting } from "../src/lib/settings";
 import { dayKey } from "../src/lib/date";
 import { createAutosave } from "../src/lib/autosave";
@@ -243,4 +251,65 @@ it("upgrades v3 data, preserving the effective PIN and repairing duplicates befo
   await expect(
     db.habitLogs.add({ habitId: 7, date: "2026-10-22", completed: false }),
   ).rejects.toThrow();
+});
+
+describe("encrypted backup, markdown, and backfill", () => {
+  it("encrypts and decrypts a backup envelope and rejects wrong passphrases", async () => {
+    const data = backup();
+    const envelope = await encryptBackup(data, "quiet-morning-pass");
+    expect(isEncryptedBackup(envelope)).toBe(true);
+    const decoded = await decryptBackup(envelope, "quiet-morning-pass");
+    expect(decoded.entries[0].wordCount).toBe(3);
+    await expect(decryptBackup(envelope, "wrong-passphrase")).rejects.toThrow();
+  });
+
+  it("converts Tiptap JSON AST into clean Markdown", () => {
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { level: 2 },
+          content: [{ type: "text", text: "Evening Notes" }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Quiet " },
+            { type: "text", text: "walk", marks: [{ type: "italic" }] },
+          ],
+        },
+        {
+          type: "bulletList",
+          content: [
+            {
+              type: "listItem",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Tea" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(entryToMarkdown(doc)).toBe("## Evening Notes\n\nQuiet *walk*\n\n- Tea");
+  });
+
+  it("allows toggling past habit dates while rejecting future dates", async () => {
+    const id = await db.habits.add({
+      name: "Walk",
+      createdAt: 1,
+      archived: false,
+    });
+    const habit = (await db.habits.get(id))!;
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    expect(await toggleOnDate(habit, dayKey(yesterday))).toBe(true);
+    await expect(toggleOnDate(habit, dayKey(tomorrow))).rejects.toThrow();
+  });
 });

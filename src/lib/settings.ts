@@ -104,3 +104,7 @@ export async function setWritingSize(size: WritingSize) {
   await setSetting("writingSize", size);
   applyWritingSize(size);
 }
+
+export const getBookFont = () => getSetting<boolean>("bookFont", false);
+export const setBookFont = (enabled: boolean) =>
+  setSetting<boolean>("bookFont", enabled);

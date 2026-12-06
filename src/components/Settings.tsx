@@ -7,6 +7,7 @@ import {
   DownloadSimple,
   UploadSimple,
   Lock,
+  LockKey,
   ShieldCheck,
   TextAa,
   Check,
@@ -14,6 +15,8 @@ import {
   BellSlash,
   CaretRight,
   Password,
+  FileText,
+  Trash,
   type IconProps,
 } from "@phosphor-icons/react";
 import type { ComponentType, CSSProperties } from "react";
@@ -22,6 +25,7 @@ import {
   setPassword,
   clearPassword,
   verifyPassword,
+  resetAllData,
 } from "../lib/auth";
 import {
   requestReminderPermission,
@@ -32,9 +36,11 @@ import {
   getReminderTime,
   getWritingSize,
   setWritingSize,
+  applyWritingSize,
   type WritingSize,
   getTheme,
   setTheme,
+  applyTheme,
   type ReminderTime,
   type Theme,
 } from "../lib/settings";
@@ -43,7 +49,14 @@ import {
   downloadBackup,
   importData,
   validateBackup,
+  isEncryptedBackup,
+  encryptBackup,
+  decryptBackup,
+  exportMarkdownArchive,
+  downloadTextFile,
+  type EncryptedBackupEnvelope,
 } from "../lib/backup";
+import { dayKey } from "../lib/date";
 import { BottomSheet } from "./BottomSheet";
 import { PinPad } from "./PinPad";
 import type { BackupData } from "../lib/db";
@@ -55,6 +68,7 @@ interface SettingsProps {
   onClose: () => void;
   onPasswordChanged: () => void;
   onDataRestored?: () => void;
+  onResetAll?: () => void;
 }
 
 type PinMode =
@@ -71,6 +85,7 @@ export function Settings({
   onClose,
   onPasswordChanged,
   onDataRestored,
+  onResetAll,
 }: SettingsProps) {
   const [hasPassword, setHasPassword] = useState(false);
   const [pinMode, setPinMode] = useState<PinMode>("idle");
@@ -78,6 +93,12 @@ export function Settings({
   const [pwMsg, setPwMsg] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<BackupData | null>(null);
+  const [pendingEncrypted, setPendingEncrypted] =
+    useState<EncryptedBackupEnvelope | null>(null);
+  const [decryptPassphrase, setDecryptPassphrase] = useState("");
+  const [encryptOpen, setEncryptOpen] = useState(false);
+  const [encryptPassphrase, setEncryptPassphrase] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [error, setError] = useState("");
   const [notificationMsg, setNotificationMsg] = useState("");
@@ -93,6 +114,11 @@ export function Settings({
     if (!open) return;
     setPwMsg("");
     setPendingBackup(null);
+    setPendingEncrypted(null);
+    setDecryptPassphrase("");
+    setEncryptOpen(false);
+    setEncryptPassphrase("");
+    setConfirmReset(false);
     setError("");
     setImportMsg("");
     setPinDraft("");
@@ -243,6 +269,7 @@ export function Settings({
 
   async function doExport() {
     setBackupBusy(true);
+    setError("");
     try {
       downloadBackup(await exportData());
       setImportMsg("Backup downloaded. Keep it somewhere safe.");
@@ -253,15 +280,64 @@ export function Settings({
     }
   }
 
+  async function doEncryptedExport() {
+    const pass = encryptPassphrase.trim();
+    if (pass.length < 6) {
+      setError("Use a passphrase with at least 6 characters.");
+      return;
+    }
+    setBackupBusy(true);
+    setError("");
+    try {
+      const envelope = await encryptBackup(await exportData(), pass);
+      downloadBackup(envelope);
+      setEncryptPassphrase("");
+      setEncryptOpen(false);
+      setImportMsg(
+        "Encrypted backup downloaded. Keep your passphrase somewhere safe.",
+      );
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not encrypt your backup.",
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function doMarkdownExport() {
+    setBackupBusy(true);
+    setError("");
+    try {
+      const md = await exportMarkdownArchive();
+      downloadTextFile(`commonplace-archive-${dayKey()}.md`, md);
+      setImportMsg("Markdown archive downloaded.");
+    } catch {
+      setError("Could not export your writing as Markdown.");
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setImportMsg("");
     setError("");
+    setPendingBackup(null);
+    setPendingEncrypted(null);
+    setDecryptPassphrase("");
     try {
       if (file.size > 25 * 1024 * 1024)
         throw new Error("Choose a backup smaller than 25 MB.");
-      setPendingBackup(validateBackup(JSON.parse(await file.text())));
+      const parsed = JSON.parse(await file.text());
+      if (isEncryptedBackup(parsed)) {
+        setPendingEncrypted(parsed);
+      } else {
+        setPendingBackup(validateBackup(parsed));
+      }
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -270,6 +346,29 @@ export function Settings({
       );
     } finally {
       if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function unlockEncryptedBackup() {
+    if (!pendingEncrypted || !decryptPassphrase.trim()) return;
+    setBackupBusy(true);
+    setError("");
+    try {
+      const decrypted = await decryptBackup(
+        pendingEncrypted,
+        decryptPassphrase.trim(),
+      );
+      setPendingEncrypted(null);
+      setDecryptPassphrase("");
+      setPendingBackup(decrypted);
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Incorrect passphrase or corrupted backup.",
+      );
+    } finally {
+      setBackupBusy(false);
     }
   }
 
@@ -283,6 +382,26 @@ export function Settings({
       onDataRestored?.();
     } catch {
       setError("Could not restore this backup. Your existing data was kept.");
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function eraseAll() {
+    setBackupBusy(true);
+    setError("");
+    try {
+      await resetAllData();
+      applyTheme("system");
+      applyWritingSize("default");
+      setThemeState("system");
+      setWritingSizeState("default");
+      setHasPassword(false);
+      setReminderTimeState(null);
+      setConfirmReset(false);
+      onResetAll?.();
+    } catch {
+      setError("Could not reset device storage. Please try again.");
     } finally {
       setBackupBusy(false);
     }
@@ -518,7 +637,7 @@ export function Settings({
           "Reminders appear while Commonplace is open. They cannot wake a closed app."}
       </p>
 
-      <h3 className="settings-label">Backup</h3>
+      <h3 className="settings-label">Backup & Export</h3>
       <section className="settings-group">
         <button
           type="button"
@@ -528,6 +647,65 @@ export function Settings({
         >
           <Tile icon={DownloadSimple} color="var(--tint-green)" />
           <span className="row-label">Export backup</span>
+        </button>
+        <button
+          type="button"
+          disabled={backupBusy}
+          onClick={() => {
+            setEncryptOpen((o) => !o);
+            setError("");
+          }}
+          aria-expanded={encryptOpen}
+          className="settings-row"
+        >
+          <Tile icon={LockKey} color="var(--tint-indigo)" />
+          <span className="row-label">Export encrypted backup</span>
+          <Icon as={CaretRight} size={16} weight="bold" />
+        </button>
+        {encryptOpen && (
+          <div className="settings-block">
+            <label className="form-label" htmlFor="encrypt-passphrase">
+              Passphrase (minimum 6 characters)
+            </label>
+            <input
+              id="encrypt-passphrase"
+              type="password"
+              value={encryptPassphrase}
+              onChange={(e) => setEncryptPassphrase(e.target.value)}
+              placeholder="Enter passphrase"
+              className="form-field"
+            />
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={backupBusy || encryptPassphrase.trim().length < 6}
+                onClick={doEncryptedExport}
+                className="native-primary press !min-h-11 !py-2"
+              >
+                {backupBusy ? "Encrypting…" : "Download encrypted"}
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => {
+                  setEncryptOpen(false);
+                  setEncryptPassphrase("");
+                }}
+                className="link-button"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={backupBusy}
+          onClick={doMarkdownExport}
+          className="settings-row"
+        >
+          <Tile icon={FileText} color="var(--tint-orange)" />
+          <span className="row-label">Export as Markdown</span>
         </button>
         <button
           type="button"
@@ -546,6 +724,47 @@ export function Settings({
           className="hidden"
           onChange={onFile}
         />
+        {pendingEncrypted && (
+          <div className="settings-block">
+            <h3 className="text-[17px] font-semibold">Unlock backup</h3>
+            <p className="mt-1 text-[14px] text-softink">
+              Enter the passphrase used to encrypt this backup file.
+            </p>
+            <input
+              aria-label="Backup passphrase"
+              type="password"
+              autoFocus
+              value={decryptPassphrase}
+              onChange={(e) => setDecryptPassphrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void unlockEncryptedBackup();
+              }}
+              placeholder="Passphrase"
+              className="form-field mt-3"
+            />
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={backupBusy || !decryptPassphrase.trim()}
+                onClick={unlockEncryptedBackup}
+                className="native-primary press !min-h-11 !py-2"
+              >
+                {backupBusy ? "Decrypting…" : "Unlock"}
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => {
+                  setPendingEncrypted(null);
+                  setDecryptPassphrase("");
+                }}
+                className="link-button"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {pendingBackup && (
           <div className="settings-block">
             <h3 className="text-[17px] font-semibold">Replace current data?</h3>
@@ -594,10 +813,55 @@ export function Settings({
         </p>
       )}
       <AppUpdate />
+
+      <h3 className="settings-label">Reset</h3>
+      <section className="settings-group">
+        {!confirmReset ? (
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => setConfirmReset(true)}
+            className="settings-row text-rust"
+          >
+            <Tile icon={Trash} color="var(--color-rust)" />
+            <span className="row-label">Reset all device data</span>
+          </button>
+        ) : (
+          <div className="settings-block">
+            <h3 className="text-[17px] font-semibold text-rust">
+              Erase everything on this device?
+            </h3>
+            <p className="mt-1 text-[14px] leading-snug text-softink">
+              All journal entries, tasks, priorities, habits, moods, passcode
+              and preferences will be permanently deleted.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={eraseAll}
+                className="native-primary press !min-h-11 !py-2"
+                style={{ "--tint": "var(--color-rust)" } as CSSProperties}
+              >
+                Erase everything
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => setConfirmReset(false)}
+                className="link-button"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
       <p className="mx-4 mt-8 flex items-start gap-2 text-[13px] leading-relaxed text-softink">
         <Icon as={ShieldCheck} size={16} className="mt-0.5 shrink-0" />
-        Stored on this device. The passcode hides the app; it does not encrypt
-        your data or exported backups.
+        Stored on this device. Use Export encrypted backup to protect exported
+        files with a passphrase.
       </p>
     </BottomSheet>
   );

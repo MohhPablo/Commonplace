@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { verifyPassword, resetAllData } from "../lib/auth";
+import {
+  verifyPassword,
+  resetAllData,
+  getLockThrottle,
+  saveLockThrottle,
+  clearLockThrottle,
+} from "../lib/auth";
 import { PinPad } from "./PinPad";
 import { Icon } from "./Icon";
 import { LockSimple } from "@phosphor-icons/react";
 
 const MAX_ATTEMPTS = 5;
+const COOLDOWN_MS = 30_000;
 
 /** Full-screen gate shown when an app password is set. */
 export function LockScreen({ onUnlock }: { onUnlock: () => void }) {
@@ -16,6 +23,24 @@ export function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   const [confirmReset, setConfirmReset] = useState(false);
   // Bumped on each wrong attempt to remount PinPad and clear the entered digits.
   const [dialerKey, setDialerKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void getLockThrottle()
+      .then((throttle) => {
+        if (!active) return;
+        setAttempts(throttle.attempts);
+        const remaining = Math.ceil((throttle.lockedUntil - Date.now()) / 1000);
+        if (remaining > 0) {
+          setCooldown(remaining);
+          setError("Incorrect PIN.");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!cooldown) return;
@@ -31,14 +56,22 @@ export function LockScreen({ onUnlock }: { onUnlock: () => void }) {
     setBusy(true);
     try {
       if (await verifyPassword(pin)) {
+        await clearLockThrottle().catch(() => {});
         onUnlock();
         return;
       }
       const next = attempts + 1;
       if (next >= MAX_ATTEMPTS) {
-        setCooldown(30);
+        const lockedUntil = Date.now() + COOLDOWN_MS;
+        setCooldown(Math.ceil(COOLDOWN_MS / 1000));
         setAttempts(0);
-      } else setAttempts(next);
+        await saveLockThrottle({ attempts: 0, lockedUntil }).catch(() => {});
+      } else {
+        setAttempts(next);
+        await saveLockThrottle({ attempts: next, lockedUntil: 0 }).catch(
+          () => {},
+        );
+      }
       setError("Incorrect PIN.");
     } catch {
       setError("Could not verify the passcode. Please try again.");

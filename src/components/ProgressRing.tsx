@@ -62,9 +62,9 @@ export function ProgressRing({
                 stroke={ring.color}
                 strokeWidth={stroke}
                 strokeLinecap="round"
-                initial={{ pathLength: 0, opacity: 0 }}
+                initial={{ pathLength: 0 as never, opacity: 0 }}
                 animate={{
-                  pathLength: Math.max(0.0001, Math.min(1, ring.value)),
+                  pathLength: Math.max(0.0001, Math.min(1, ring.value)) as never,
                   // Round caps would otherwise paint a dot for an empty ring.
                   opacity: ring.value > 0 ? 1 : 0,
                 }}

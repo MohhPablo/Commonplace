@@ -499,3 +499,50 @@ it("persists writing size and exposes the update action in Settings", async () =
     screen.getByRole("button", { name: "Check for updates", exact: true }),
   ).toBeTruthy();
 });
+
+it("does not create a ghost zero-word entry when closing an untouched draft", async () => {
+  const user = userEvent.setup();
+  render(<Journal />);
+  await user.click(await screen.findByRole("button", { name: "New entry" }));
+  await screen.findByLabelText("Journal entry");
+  await user.click(screen.getByRole("button", { name: "Done", exact: true }));
+  await screen.findByRole("button", { name: "New entry" });
+  expect(await db.entries.count()).toBe(0);
+});
+
+it("schedules the next occurrence when completing a recurring task", async () => {
+  const today = dayKey();
+  const id = await db.tasks.add({
+    text: "Water plants",
+    dueDate: today,
+    recurrence: "daily",
+    completed: false,
+    completedAt: null,
+    createdAt: 1,
+  });
+  const user = userEvent.setup();
+  render(<Tasks />);
+  await user.click(
+    await screen.findByRole("checkbox", { name: 'Mark "Water plants" done' }),
+  );
+  await waitFor(async () => expect(await db.tasks.count()).toBe(2));
+  const original = await db.tasks.get(id);
+  const all = await db.tasks.toArray();
+  const next = all.find((t) => t.id !== id);
+  expect(original?.completed).toBe(true);
+  expect(next?.completed).toBe(false);
+  expect(next?.recurrence).toBe("daily");
+  expect(next?.dueDate).not.toBe(today);
+});
+
+it("persists failed passcode cooldown across mounts", async () => {
+  const { LockScreen } = await import("../src/components/LockScreen");
+  const { saveLockThrottle } = await import("../src/lib/auth");
+  await setPassword("2468");
+  await saveLockThrottle({
+    attempts: 5,
+    lockedUntil: Date.now() + 20_000,
+  });
+  render(<LockScreen onUnlock={() => {}} />);
+  await screen.findByText(/Try again in \d+ seconds?\./);
+});

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 
 /**
  * Animated launch screen. It starts pixel-identical to the iOS launch image
@@ -7,12 +7,17 @@ import { AnimatePresence, motion } from "framer-motion";
  * catches the light and the whole screen opens into the app.
  */
 export function Splash() {
-  const [show, setShow] = useState(true);
+  const reduced = useReducedMotion();
+  const [show, setShow] = useState(() => !reduced);
 
   useEffect(() => {
+    if (reduced) {
+      setShow(false);
+      return;
+    }
     const timer = setTimeout(() => setShow(false), 720);
     return () => clearTimeout(timer);
-  }, []);
+  }, [reduced]);
 
   return (
     <AnimatePresence>

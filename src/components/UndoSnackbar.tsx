@@ -1,15 +1,43 @@
-import { createContext, useContext, useEffect, useId, useRef } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Toaster, toast } from "sonner";
 
 /** True once the app shell has mounted its shared toaster. */
 export const ToasterMounted = createContext(false);
 
+function useResolvedToasterTheme(): "light" | "dark" {
+  const [mode, setMode] = useState<"light" | "dark">(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+  );
+  useEffect(() => {
+    const sync = () =>
+      setMode(
+        document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+      );
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return mode;
+}
+
 /** One toaster for the whole app, floating just above the tab bar. */
 export function AppToaster() {
+  const theme = useResolvedToasterTheme();
   return (
     <Toaster
       position="bottom-center"
-      theme="light"
+      theme={theme}
       gap={8}
       offset={{ bottom: "calc(var(--safe-bottom) + 84px)" }}
       mobileOffset={{ bottom: "calc(var(--safe-bottom) + 84px)" }}

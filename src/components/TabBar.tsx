@@ -35,6 +35,9 @@ interface TabBarProps {
 export function TabBar({ active, onChange }: TabBarProps) {
   return (
     <nav className="tab-bar glass" aria-label="Primary">
+      <div className="tab-bar-brand" aria-hidden="true">
+        Commonplace<span className="wordmark-dot">.</span>
+      </div>
       <ul>
         {TABS.map(({ key, label, Icon: Glyph }) => {
           const isActive = key === active;

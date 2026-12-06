@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { motion, Reorder, useDragControls } from "framer-motion";
 import { db, type Priority, type PriorityList } from "../../lib/db";
 import { Checkbox } from "../../components/Checkbox";
@@ -11,19 +11,28 @@ import { FAB } from "../../components/FAB";
 import { BottomSheet } from "../../components/BottomSheet";
 import { useAutosave } from "../../lib/useAutosave";
 import { useAction } from "../../lib/useAction";
+import { useQuery } from "../../lib/useQuery";
 import { InlineError } from "../../components/InlineError";
 import { SaveStatus } from "../../components/SaveStatus";
+
+const loadPriorities = () => db.priorities.toArray();
 
 /**
  * Priorities: two independent lists (Needs / Wants). Each is drag-reorderable
  * via Framer Motion Reorder (ref §5 — pointer/touch based, NOT native HTML5 DnD,
- * which is unreliable on iOS). Checked items move to a collapsed "Fulfilled"
- * section, kept as a record (spec §5.3). Numbered like a manuscript list to
- * distinguish from Tasks.
+ * which is unreliable on iOS). Checked items move to a Fulfilled section.
+ * Numbered like a manuscript list to distinguish from Tasks.
  */
 export function Priorities() {
-  const [needs, setNeeds] = useState<Priority[]>([]);
-  const [wants, setWants] = useState<Priority[]>([]);
+  const {
+    value: allPriorities,
+    error: loadError,
+    loading,
+  } = useQuery(loadPriorities, []);
+  const [orderOverride, setOrderOverride] = useState<{
+    needs: Priority[] | null;
+    wants: Priority[] | null;
+  }>({ needs: null, wants: null });
   const [tab, setTab] = useState<PriorityList>("needs");
   const [draft, setDraft] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -36,33 +45,28 @@ export function Priorities() {
     drafts.current.set(draftKey, draft);
     setSheetOpen(false);
   };
-  const { writer: orderWriter, status } = useAutosave<Priority[]>(
-    async (items) => {
-      await db.transaction("rw", db.priorities, async () => {
-        for (const [order, item] of items.entries())
-          await db.priorities.update(item.id!, { order });
-      });
-    },
-  );
-  const { pending, arm, undo, dismiss } = useUndo(() => {
-    void load().catch(() =>
-      action.setError("Could not refresh this list. Please reopen the app."),
-    );
+  const { writer: orderWriter, status } = useAutosave<{
+    list: PriorityList;
+    items: Priority[];
+  }>(async ({ list: targetList, items }) => {
+    await db.transaction("rw", db.priorities, async () => {
+      for (const [order, item] of items.entries())
+        await db.priorities.update(item.id!, { order });
+    });
+    setOrderOverride((prev) => ({ ...prev, [targetList]: null }));
   });
+  const { pending, arm, undo, dismiss } = useUndo(() => {});
 
-  useEffect(() => {
-    void load().catch(() => action.setError("Could not load priorities."));
-  }, []);
-
-  async function load() {
-    const all = await db.priorities.toArray();
-    setNeeds(
-      all.filter((p) => p.list === "needs").sort((a, b) => a.order - b.order),
-    );
-    setWants(
-      all.filter((p) => p.list === "wants").sort((a, b) => a.order - b.order),
-    );
-  }
+  const needs =
+    orderOverride.needs ??
+    allPriorities
+      .filter((p) => p.list === "needs")
+      .sort((a, b) => a.order - b.order);
+  const wants =
+    orderOverride.wants ??
+    allPriorities
+      .filter((p) => p.list === "wants")
+      .sort((a, b) => a.order - b.order);
 
   async function add() {
     const text = draft.trim();
@@ -83,7 +87,6 @@ export function Priorities() {
       setDraft("");
       setSheetOpen(false);
       setEditing(null);
-      await load();
     });
   }
 
@@ -105,7 +108,6 @@ export function Priorities() {
             fulfilledAt: !current.fulfilled ? Date.now() : null,
           });
       });
-      await load();
     });
   }
 
@@ -116,19 +118,42 @@ export function Priorities() {
       await orderWriter.flush();
       await db.priorities.delete(id);
       setSheetOpen(false);
-      await load();
       arm("Priority deleted", () => db.priorities.add(target));
     });
   }
 
+  async function clearFulfilled() {
+    if (!fulfilled.length) return;
+    const snapshot = [...fulfilled];
+    await action.run(async () => {
+      await orderWriter.flush();
+      await db.priorities.bulkDelete(snapshot.map((p) => p.id!));
+      arm(
+        snapshot.length === 1
+          ? "1 fulfilled priority cleared"
+          : `${snapshot.length} fulfilled priorities cleared`,
+        () => db.priorities.bulkAdd(snapshot),
+      );
+    });
+  }
+
   const list = tab === "needs" ? needs : wants;
-  const setList = tab === "needs" ? setNeeds : setWants;
+  const setListOrder = (merged: Priority[]) => {
+    setOrderOverride((prev) => ({ ...prev, [tab]: merged }));
+    orderWriter.schedule({ list: tab, items: merged });
+  };
   const open = list.filter((p) => !p.fulfilled);
   const fulfilled = list.filter((p) => p.fulfilled);
 
   return (
     <div className="screen-pad">
-      {!sheetOpen && <InlineError>{action.error}</InlineError>}
+      <InlineError>
+        {loadError
+          ? "Could not load priorities."
+          : !sheetOpen
+            ? action.error
+            : null}
+      </InlineError>
       <FAB
         onPress={() => {
           setEditing(null);
@@ -178,12 +203,8 @@ export function Priorities() {
             axis="y"
             values={open}
             onReorder={(next) => {
-              // Merge with the fulfilled section, then stamp a fresh `order`
-              // onto the local array so subsequent toggles/loads stay in sync
-              // and the rank numbers never scramble.
               const merged = [...next, ...fulfilled];
-              setList(merged);
-              orderWriter.schedule(merged);
+              setListOrder(merged);
             }}
             className="grouped-list row-divided"
           >
@@ -200,8 +221,7 @@ export function Priorities() {
                   if (target < 0 || target >= next.length) return;
                   [next[i], next[target]] = [next[target], next[i]];
                   const merged = [...next, ...fulfilled];
-                  setList(merged);
-                  orderWriter.schedule(merged);
+                  setListOrder(merged);
                 }}
                 onDragEnd={() => {
                   void orderWriter.flush().catch(() => {});
@@ -211,7 +231,7 @@ export function Priorities() {
           </Reorder.Group>
         )}
 
-        {open.length === 0 && (
+        {!loading && open.length === 0 && (
           <EmptyState
             icon={Star}
             title={tab === "needs" ? "No needs listed" : "No wants yet"}
@@ -227,7 +247,17 @@ export function Priorities() {
           <section>
             <div className="list-section-title">
               <h2>Fulfilled</h2>
-              <span>{fulfilled.length}</span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={action.busy}
+                  onClick={clearFulfilled}
+                  className="section-action"
+                >
+                  Clear fulfilled
+                </button>
+                <span>{fulfilled.length}</span>
+              </div>
             </div>
             <ul className="grouped-list row-divided">
               {fulfilled.map((p) => (

@@ -64,7 +64,10 @@ export function Checkbox({
             strokeLinecap="round"
             strokeLinejoin="round"
             initial={false}
-            animate={{ pathLength: checked ? 1 : 0, opacity: checked ? 1 : 0 }}
+            animate={{
+              pathLength: (checked ? 1 : 0) as never,
+              opacity: checked ? 1 : 0,
+            }}
             transition={{ duration: 0.28, delay: checked ? 0.08 : 0 }}
           />
         </svg>

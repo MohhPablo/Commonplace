@@ -14,6 +14,7 @@ import {
   Keyboard,
   type Icon,
 } from "@phosphor-icons/react";
+import { getBookFont, setBookFont as saveBookFont } from "../../lib/settings";
 
 export function countWords(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -56,6 +57,7 @@ interface EditorProps {
   /** Shown above the heading, e.g. the weekday and year. */
   eyebrow?: string;
   wordCount?: number;
+  headerExtra?: React.ReactNode;
 }
 
 /** A full-height page with selection-preserving tools above the keyboard. */
@@ -65,9 +67,23 @@ export function Editor({
   heading,
   eyebrow,
   wordCount = 0,
+  headerExtra,
 }: EditorProps) {
   const [formatting, setFormatting] = useState(false);
   const [bookFont, setBookFont] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getBookFont()
+      .then((saved) => {
+        if (active) setBookFont(saved);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const editor = useEditor({
     shouldRerenderOnTransaction: false,
     autofocus: initialContent === "" ? "end" : false,
@@ -139,6 +155,14 @@ export function Editor({
   const focus = () =>
     editor.chain().focus(undefined, { scrollIntoView: false });
 
+  function toggleBookFont() {
+    setBookFont((prev) => {
+      const next = !prev;
+      void saveBookFont(next).catch(() => {});
+      return next;
+    });
+  }
+
   return (
     <div className={`writing-editor ${bookFont ? "book-font" : ""}`}>
       <div className="editor-scroll" data-empty={state.empty}>
@@ -149,6 +173,7 @@ export function Editor({
               {wordCount} {wordCount === 1 ? "word" : "words"}
             </p>
             <h2>{heading}</h2>
+            {headerExtra}
           </div>
         )}
         <EditorContent editor={editor} className="editor-content" />
@@ -196,7 +221,7 @@ export function Editor({
               aria-label="Book font"
               aria-pressed={bookFont}
               onPointerDown={(event) => event.preventDefault()}
-              onClick={() => setBookFont((value) => !value)}
+              onClick={toggleBookFont}
             >
               Aa
             </button>

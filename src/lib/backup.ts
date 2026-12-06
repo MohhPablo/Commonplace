@@ -1,6 +1,7 @@
 import { db, type BackupData } from "./db";
-import { dayKey, fromDayKey } from "./date";
+import { dayKey, formatDateline, fromDayKey } from "./date";
 import { flushPendingSaves } from "./autosave";
+import { entryToMarkdown } from "./entryText";
 
 type Row = Record<string, unknown>;
 const fail = (): never => {
@@ -106,22 +107,51 @@ export function validateBackup(value: unknown): BackupData {
   const entries = rows("entries", (r) => {
     const content = r.content === "" ? "" : documentNode(r.content);
     if (content !== "" && content.type !== "doc") fail();
+    let tags: string[] | undefined;
+    if (r.tags !== undefined) {
+      const rawTags: unknown = r.tags;
+      if (!Array.isArray(rawTags)) return fail();
+      tags = [
+        ...new Set(
+          rawTags
+            .map((t: unknown) => text(t).trim().slice(0, 32))
+            .filter((t) => t.length > 0),
+        ),
+      ];
+    }
     return {
       id: id(r.id),
       createdAt: number(r.createdAt),
       updatedAt: number(r.updatedAt),
       wordCount: integer(r.wordCount),
       content,
+      ...(r.pinned === undefined ? {} : { pinned: bool(r.pinned) }),
+      ...(tags === undefined ? {} : { tags }),
     };
   });
-  const tasks = rows("tasks", (r) => ({
-    id: id(r.id),
-    text: text(r.text),
-    dueDate: r.dueDate === null ? null : date(r.dueDate),
-    completed: bool(r.completed),
-    completedAt: nullableTime(r.completedAt),
-    createdAt: number(r.createdAt),
-  }));
+  const tasks = rows("tasks", (r) => {
+    let recurrence: "daily" | "weekly" | "monthly" | null | undefined;
+    if (r.recurrence !== undefined) {
+      const rec: unknown = r.recurrence;
+      if (
+        rec !== null &&
+        rec !== "daily" &&
+        rec !== "weekly" &&
+        rec !== "monthly"
+      )
+        return fail();
+      recurrence = rec;
+    }
+    return {
+      id: id(r.id),
+      text: text(r.text),
+      dueDate: r.dueDate === null ? null : date(r.dueDate),
+      ...(recurrence === undefined ? {} : { recurrence }),
+      completed: bool(r.completed),
+      completedAt: nullableTime(r.completedAt),
+      createdAt: number(r.createdAt),
+    };
+  });
   const priorities = rows("priorities", (r) => {
     if (r.list !== "needs" && r.list !== "wants") fail();
     return {
@@ -239,16 +269,191 @@ export async function exportData(): Promise<BackupData> {
   );
 }
 
+export interface EncryptedBackupEnvelope {
+  encrypted: true;
+  version: 1;
+  kdf: "PBKDF2-SHA256";
+  iterations: number;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function deriveBackupKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: salt as BufferSource,
+      iterations,
+      hash: "SHA-256",
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+export function isEncryptedBackup(
+  value: unknown,
+): value is EncryptedBackupEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return (
+    v.encrypted === true &&
+    v.version === 1 &&
+    typeof v.salt === "string" &&
+    typeof v.iv === "string" &&
+    typeof v.ciphertext === "string"
+  );
+}
+
+export async function encryptBackup(
+  data: BackupData,
+  passphrase: string,
+): Promise<EncryptedBackupEnvelope> {
+  if (!passphrase) throw new Error("Enter a passphrase to encrypt this backup.");
+  const iterations = 150_000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(passphrase, salt, iterations);
+  const encoded = new TextEncoder().encode(JSON.stringify(data));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: iv as BufferSource },
+    key,
+    encoded,
+  );
+  return {
+    encrypted: true,
+    version: 1,
+    kdf: "PBKDF2-SHA256",
+    iterations,
+    salt: toBase64(salt),
+    iv: toBase64(iv),
+    ciphertext: toBase64(new Uint8Array(encrypted)),
+  };
+}
+
+export async function decryptBackup(
+  envelope: EncryptedBackupEnvelope,
+  passphrase: string,
+): Promise<BackupData> {
+  const iterations =
+    typeof envelope.iterations === "number" && envelope.iterations >= 10_000
+      ? envelope.iterations
+      : 150_000;
+  const salt = fromBase64(envelope.salt);
+  const iv = fromBase64(envelope.iv);
+  const ciphertext = fromBase64(envelope.ciphertext);
+  const key = await deriveBackupKey(passphrase, salt, iterations);
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: iv as BufferSource },
+      key,
+      ciphertext as BufferSource,
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plain));
+    return validateBackup(parsed);
+  } catch {
+    throw new Error("Incorrect passphrase or corrupted backup.");
+  }
+}
+
 /** Trigger a browser download of the backup as a JSON file. */
-export function downloadBackup(data: BackupData): void {
+export function downloadBackup(
+  data: BackupData | EncryptedBackupEnvelope,
+): void {
   const blob = new Blob([JSON.stringify(data, null, 2)], {
     type: "application/json",
   });
   const url = URL.createObjectURL(blob);
-  const stamp = dayKey(new Date(data.exportedAt));
+  const stamp = dayKey(
+    "exportedAt" in data ? new Date(data.exportedAt) : new Date(),
+  );
+  const suffix = "encrypted" in data ? "-encrypted" : "";
   const a = document.createElement("a");
   a.href = url;
-  a.download = `commonplace-backup-${stamp}.json`;
+  a.download = `commonplace-backup${suffix}-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Export journal entries and daily reflections as a single readable Markdown file. */
+export async function exportMarkdownArchive(): Promise<string> {
+  const data = await exportData();
+  const lines: string[] = [
+    "# Commonplace",
+    "",
+    `Exported on ${formatDateline(data.exportedAt)}`,
+    "",
+  ];
+  const entries = [...data.entries].sort((a, b) => b.createdAt - a.createdAt);
+  if (entries.length) {
+    lines.push("## Journal Entries", "");
+    for (const entry of entries) {
+      const md = entryToMarkdown(entry.content);
+      if (!md && !entry.tags?.length) continue;
+      const metaParts = [formatDateline(entry.createdAt)];
+      if (entry.pinned) metaParts.push("Pinned");
+      if (entry.tags?.length)
+        metaParts.push(entry.tags.map((t) => `#${t}`).join(" "));
+      lines.push(`### ${metaParts.join(" · ")}`, "", md, "", "---", "");
+    }
+  }
+  const reflections = [...data.reflections].sort((a, b) =>
+    b.date.localeCompare(a.date),
+  );
+  const moodMap = new Map(data.moods.map((m) => [m.date, m]));
+  if (reflections.length || data.moods.length) {
+    lines.push("## Daily Reflections", "");
+    const dates = new Set([
+      ...reflections.map((r) => r.date),
+      ...data.moods.map((m) => m.date),
+    ]);
+    for (const d of [...dates].sort((a, b) => b.localeCompare(a))) {
+      const r = reflections.find((item) => item.date === d);
+      const m = moodMap.get(d);
+      const heading = m ? `${d} · Mood: ${m.label ?? m.score}` : d;
+      lines.push(`### ${heading}`, "");
+      if (r?.content.trim()) lines.push(r.content.trim(), "");
+    }
+  }
+  return lines.join("\n").trim() + "\n";
+}
+
+export function downloadTextFile(filename: string, textContent: string): void {
+  const blob = new Blob([textContent], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();

@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { MotionConfig } from "framer-motion";
-import { Bell, GearSix, X } from "@phosphor-icons/react";
+import { Bell, GearSix, LockSimple, X } from "@phosphor-icons/react";
 import { TabBar, type TabKey, TABS } from "./components/TabBar";
 import { Splash } from "./components/Splash";
 import { LockScreen } from "./components/LockScreen";
 import { Settings } from "./components/Settings";
 import { Onboarding } from "./components/Onboarding";
 import { InlineError } from "./components/InlineError";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Icon } from "./components/Icon";
 import { HeaderSlot } from "./components/FAB";
 import { AppToaster, ToasterMounted } from "./components/UndoSnackbar";
@@ -69,6 +70,7 @@ export function App() {
   const [launching] = useState(() => performance.now() - launchedAt < 1500);
   const today = useToday();
   const title = TABS.find((tab) => tab.key === active)?.label;
+
   // An update that arrives mid-session is offered, never forced on a draft.
   useEffect(
     () =>
@@ -86,10 +88,20 @@ export function App() {
       }),
     [],
   );
+
   // Sheets render outside the session, so the section tint lives on <html> too.
   useEffect(() => {
     document.documentElement.dataset.section = active;
   }, [active]);
+
+  // Support browser back gesture / Escape-like history restoration for Settings.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    window.history.pushState({ commonplaceSettings: true }, "");
+    const onPop = () => setSettingsOpen(false);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [settingsOpen]);
 
   useEffect(() => {
     let disposed = false;
@@ -182,6 +194,17 @@ export function App() {
     }
   }
 
+  async function lockNow() {
+    if (!hasPasscode) return;
+    try {
+      await flushPendingSaves();
+    } catch {
+      /* still lock UI while draft remains in memory */
+    }
+    setSettingsOpen(false);
+    setLocked(true);
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <ToasterMounted.Provider value>
@@ -216,10 +239,26 @@ export function App() {
                         </span>
                         <div className="header-actions">
                           <div ref={setHeaderSlot} className="contents" />
+                          {hasPasscode && (
+                            <button
+                              type="button"
+                              onClick={() => void lockNow()}
+                              aria-label="Lock Commonplace"
+                              title="Lock Commonplace"
+                              className="header-button glass press"
+                            >
+                              <Icon
+                                as={LockSimple}
+                                size={20}
+                                color="var(--color-ink)"
+                              />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => navigate("settings")}
                             aria-label="Settings"
+                            title="Settings"
                             className="header-button glass press"
                           >
                             <Icon
@@ -290,22 +329,24 @@ export function App() {
                               </div>
                             </div>
                           )}
-                          <Suspense
-                            fallback={
-                              <p
-                                role="status"
-                                className="screen-pad text-sm text-softink"
-                              >
-                                Opening…
-                              </p>
-                            }
-                          >
-                            {active === "journal" && <Journal />}
-                            {active === "tasks" && <Tasks />}
-                            {active === "priorities" && <Priorities />}
-                            {active === "habits" && <Habits key={today} />}
-                            {active === "review" && <Review key={today} />}
-                          </Suspense>
+                          <ErrorBoundary key={`${revision}:${active}`}>
+                            <Suspense
+                              fallback={
+                                <p
+                                  role="status"
+                                  className="screen-pad text-sm text-softink"
+                                >
+                                  Opening…
+                                </p>
+                              }
+                            >
+                              {active === "journal" && <Journal />}
+                              {active === "tasks" && <Tasks />}
+                              {active === "priorities" && <Priorities />}
+                              {active === "habits" && <Habits key={today} />}
+                              {active === "review" && <Review key={today} />}
+                            </Suspense>
+                          </ErrorBoundary>
                         </main>
                       </HeaderSlot.Provider>
                       <div className="tab-bar-edge" aria-hidden="true" />
@@ -330,6 +371,13 @@ export function App() {
                     onDataRestored={() => {
                       setRevision((value) => value + 1);
                       setReminder("");
+                    }}
+                    onResetAll={() => {
+                      setRevision((value) => value + 1);
+                      setHasPasscode(false);
+                      setLocked(false);
+                      setSettingsOpen(false);
+                      setShowOnboarding(true);
                     }}
                   />
                   {locked && (

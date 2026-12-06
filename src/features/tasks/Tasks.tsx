@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { db, type Task } from "../../lib/db";
+import { db, type Task, type TaskRecurrence } from "../../lib/db";
 import { Checkbox } from "../../components/Checkbox";
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
@@ -13,10 +13,11 @@ import {
   CalendarDots,
   Tray,
   Check,
+  Repeat,
   type IconProps,
 } from "@phosphor-icons/react";
 import type { ComponentType } from "react";
-import { formatShort, fromDayKey } from "../../lib/date";
+import { dayKey, formatShort, fromDayKey } from "../../lib/date";
 import { useToday } from "../../lib/useToday";
 import { useSwipeToDelete } from "../../lib/useSwipeToDelete";
 import { useUndo } from "../../lib/useUndo";
@@ -58,10 +59,43 @@ const SMART_LISTS: {
   },
 ];
 
+const RECURRENCE_OPTIONS: { value: TaskRecurrence; label: string }[] = [
+  { value: null, label: "Never" },
+  { value: "daily", label: "Daily" },
+  { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
+];
+
+function addDays(baseKey: string, days: number): string {
+  const d = fromDayKey(baseKey);
+  d.setDate(d.getDate() + days);
+  return dayKey(d);
+}
+
+function nextDueDate(
+  baseKey: string,
+  recurrence: Exclude<TaskRecurrence, null>,
+): string {
+  const d = fromDayKey(baseKey);
+  if (recurrence === "daily") {
+    d.setDate(d.getDate() + 1);
+  } else if (recurrence === "weekly") {
+    d.setDate(d.getDate() + 7);
+  } else {
+    const targetDay = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + 1);
+    const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(targetDay, maxDay));
+  }
+  return dayKey(d);
+}
+
 export function Tasks() {
   const { value: tasks, error: loadError, loading } = useQuery(loadTasks, []);
   const [text, setText] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [recurrence, setRecurrence] = useState<TaskRecurrence>(null);
   const [editing, setEditing] = useState<Task | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -70,11 +104,17 @@ export function Tasks() {
   const action = useAction();
   const today = useToday();
   const formId = useId();
-  const drafts = useRef(new Map<string, { text: string; dueDate: string }>());
+  const drafts = useRef(
+    new Map<
+      string,
+      { text: string; dueDate: string; recurrence: TaskRecurrence }
+    >(),
+  );
   const draftKey = (task: Task | null) => (task ? String(task.id) : "new");
+
   function closeSheet() {
     if (action.busy) return;
-    drafts.current.set(draftKey(editing), { text, dueDate });
+    drafts.current.set(draftKey(editing), { text, dueDate, recurrence });
     setSheetOpen(false);
   }
 
@@ -83,9 +123,11 @@ export function Tasks() {
     const draft = drafts.current.get(draftKey(task));
     setText(draft?.text ?? task?.text ?? "");
     setDueDate(draft?.dueDate ?? task?.dueDate ?? "");
+    setRecurrence(draft?.recurrence ?? task?.recurrence ?? null);
     action.setError("");
     setSheetOpen(true);
   }
+
   async function save() {
     const value = text.trim();
     if (!value) return;
@@ -94,11 +136,13 @@ export function Tasks() {
         await db.tasks.update(editing.id!, {
           text: value,
           dueDate: dueDate || null,
+          recurrence,
         });
       else
         await db.tasks.add({
           text: value,
           dueDate: dueDate || null,
+          recurrence,
           completed: false,
           completedAt: null,
           createdAt: Date.now(),
@@ -107,18 +151,35 @@ export function Tasks() {
       setSheetOpen(false);
     });
   }
+
   async function toggle(task: Task) {
     await action.run(() =>
       db.transaction("rw", db.tasks, async () => {
         const current = await db.tasks.get(task.id!);
-        if (current)
-          await db.tasks.update(task.id!, {
-            completed: !current.completed,
-            completedAt: !current.completed ? Date.now() : null,
+        if (!current) return;
+        const completing = !current.completed;
+        await db.tasks.update(task.id!, {
+          completed: completing,
+          completedAt: completing ? Date.now() : null,
+        });
+        if (completing && current.recurrence) {
+          const base =
+            current.dueDate && current.dueDate >= today
+              ? current.dueDate
+              : today;
+          await db.tasks.add({
+            text: current.text,
+            dueDate: nextDueDate(base, current.recurrence),
+            recurrence: current.recurrence,
+            completed: false,
+            completedAt: null,
+            createdAt: Date.now(),
           });
+        }
       }),
     );
   }
+
   async function remove(task: Task) {
     await action.run(async () => {
       await db.tasks.delete(task.id!);
@@ -127,6 +188,21 @@ export function Tasks() {
       arm("Task deleted", () => db.tasks.add(task));
     });
   }
+
+  async function clearCompleted() {
+    if (!done.length) return;
+    const snapshot = [...done];
+    await action.run(async () => {
+      await db.tasks.bulkDelete(snapshot.map((t) => t.id!));
+      arm(
+        snapshot.length === 1
+          ? "1 completed task cleared"
+          : `${snapshot.length} completed tasks cleared`,
+        () => db.tasks.bulkAdd(snapshot),
+      );
+    });
+  }
+
   const open = tasks
     .filter((task) => !task.completed)
     .sort(
@@ -196,6 +272,13 @@ export function Tasks() {
     onEdit: openEditor,
     onDelete: remove,
   };
+
+  const quickDates = [
+    { label: "Today", value: today },
+    { label: "Tomorrow", value: addDays(today, 1) },
+    { label: "Next Week", value: addDays(today, 7) },
+  ];
+
   return (
     <div className="screen-pad">
       <FAB onPress={() => openEditor(null)} label="Add a task" />
@@ -222,7 +305,7 @@ export function Tasks() {
           }
         />
       ) : (
-        <>
+        <div className="tasks-layout">
           <div className="smart-lists">
             {SMART_LISTS.map((list) => (
               <button
@@ -251,61 +334,91 @@ export function Tasks() {
               </button>
             ))}
           </div>
-          {visible.map((section) => (
-            <section key={section.title}>
-              <div
-                className="list-section-title"
-                style={{ "--heading": section.color } as React.CSSProperties}
-              >
-                <h2>{section.title}</h2>
-                <span>{section.tasks.length}</span>
-              </div>
-              <ul className="grouped-list row-divided">
-                <AnimatePresence initial={false}>
-                  {section.tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} {...rowProps} />
-                  ))}
-                </AnimatePresence>
-              </ul>
-            </section>
-          ))}
-          {!visible.length && (
-            <p
-              role="status"
-              className="py-12 text-center text-[15px] text-softink"
-            >
-              {filter === "completed"
-                ? "Nothing completed yet."
-                : "Nothing here. Enjoy the space."}
-            </p>
-          )}
-          {filter === "all" && done.length > 0 && (
-            <section>
-              <button
-                type="button"
-                onClick={() => setShowDone((value) => !value)}
-                aria-expanded={showDone}
-                className="disclosure"
-              >
-                Completed ({done.length})
-                <Icon
-                  as={CaretDown}
-                  size={16}
-                  weight="bold"
-                  className="transition-transform"
-                  style={{ transform: showDone ? "rotate(180deg)" : "none" }}
-                />
-              </button>
-              {showDone && (
+          <div className="tasks-feed">
+            {visible.map((section) => (
+              <section key={section.title}>
+                <div
+                  className="list-section-title"
+                  style={{ "--heading": section.color } as React.CSSProperties}
+                >
+                  <h2>{section.title}</h2>
+                  <div className="flex items-center gap-3">
+                    {filter === "completed" &&
+                      section.title === "Completed" &&
+                      done.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={action.busy}
+                          onClick={clearCompleted}
+                          className="section-action"
+                        >
+                          Clear completed
+                        </button>
+                      )}
+                    <span>{section.tasks.length}</span>
+                  </div>
+                </div>
                 <ul className="grouped-list row-divided">
-                  {done.map((task) => (
-                    <TaskRow key={task.id} task={task} {...rowProps} />
-                  ))}
+                  <AnimatePresence initial={false}>
+                    {section.tasks.map((task) => (
+                      <TaskRow key={task.id} task={task} {...rowProps} />
+                    ))}
+                  </AnimatePresence>
                 </ul>
-              )}
-            </section>
-          )}
-        </>
+              </section>
+            ))}
+            {!visible.length && (
+              <p
+                role="status"
+                className="py-12 text-center text-[15px] text-softink"
+              >
+                {filter === "completed"
+                  ? "Nothing completed yet."
+                  : "Nothing here. Enjoy the space."}
+              </p>
+            )}
+            {filter === "all" && done.length > 0 && (
+              <section>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowDone((value) => !value)}
+                    aria-expanded={showDone}
+                    className="disclosure"
+                  >
+                    Completed ({done.length})
+                    <Icon
+                      as={CaretDown}
+                      size={16}
+                      weight="bold"
+                      className="transition-transform"
+                      style={{
+                        transform: showDone ? "rotate(180deg)" : "none",
+                      }}
+                    />
+                  </button>
+                  {showDone && (
+                    <button
+                      type="button"
+                      disabled={action.busy}
+                      onClick={clearCompleted}
+                      className="section-action"
+                    >
+                      Clear completed
+                    </button>
+                  )}
+                </div>
+                {showDone && (
+                  <ul className="grouped-list row-divided">
+                    {done.map((task) => (
+                      <TaskRow key={task.id} task={task} {...rowProps} />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+          </div>
+        </div>
       )}
       <BottomSheet
         open={sheetOpen}
@@ -341,15 +454,62 @@ export function Tasks() {
               className="form-field"
             />
           </label>
-          <label className="form-section">
-            Due date · optional
+          <div className="form-section">
+            <span>Due date · optional</span>
+            <div className="date-chips" role="group" aria-label="Quick dates">
+              {quickDates.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  aria-pressed={dueDate === chip.value}
+                  onClick={() =>
+                    setDueDate((curr) =>
+                      curr === chip.value ? "" : chip.value,
+                    )
+                  }
+                  className={`date-chip ${dueDate === chip.value ? "is-active" : ""}`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+              {dueDate && (
+                <button
+                  type="button"
+                  onClick={() => setDueDate("")}
+                  className="date-chip"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
             <input
+              aria-label="Due date · optional"
               type="date"
               value={dueDate}
               onChange={(event) => setDueDate(event.target.value)}
               className="form-field"
             />
-          </label>
+          </div>
+          <div className="form-section">
+            <span>Repeat</span>
+            <div
+              className="date-chips"
+              role="group"
+              aria-label="Repeat schedule"
+            >
+              {RECURRENCE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  aria-pressed={recurrence === opt.value}
+                  onClick={() => setRecurrence(opt.value)}
+                  className={`date-chip ${recurrence === opt.value ? "is-active" : ""}`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           {editing && (
             <button
               type="button"
@@ -443,18 +603,34 @@ function TaskRow({
           >
             {task.text}
           </span>
-          {due && (
+          {(due || task.recurrence) && (
             <span
               className="task-due"
               style={overdue ? { color: "var(--color-rust)" } : undefined}
             >
-              <Icon
-                as={CalendarBlank}
-                size={13}
-                color="currentColor"
-                weight="bold"
-              />
-              {due}
+              {due && (
+                <>
+                  <Icon
+                    as={CalendarBlank}
+                    size={13}
+                    color="currentColor"
+                    weight="bold"
+                  />
+                  <span>{due}</span>
+                </>
+              )}
+              {due && task.recurrence && <span aria-hidden="true">·</span>}
+              {task.recurrence && (
+                <>
+                  <Icon
+                    as={Repeat}
+                    size={13}
+                    color="currentColor"
+                    weight="bold"
+                  />
+                  <span className="capitalize">{task.recurrence}</span>
+                </>
+              )}
             </span>
           )}
         </button>
