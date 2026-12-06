@@ -42,7 +42,10 @@ import { useUndo } from "../../lib/useUndo";
 const loadEditor = () =>
   import("./Editor").then((module) => ({ default: module.Editor }));
 const Editor = lazy(loadEditor);
-const loadEntries = () => db.entries.orderBy("createdAt").reverse().toArray();
+const loadEntries = async () =>
+  (await db.entries.orderBy("createdAt").reverse().toArray()).filter(
+    isEntryMeaningful,
+  );
 
 function isEntryMeaningful(entry: Entry): boolean {
   return (

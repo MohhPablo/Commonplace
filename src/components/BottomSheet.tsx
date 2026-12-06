@@ -282,11 +282,11 @@ export function BottomSheet({
           />
           <motion.div
             className="sheet-position"
-            initial={{ y: reduced || page ? 0 : "100%", opacity: page ? 0 : 1 }}
+            initial={{ y: reduced || page ? 0 : 48, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            exit={{ y: reduced || page ? 0 : "100%", opacity: page ? 0 : 1 }}
+            exit={{ y: reduced || page ? 0 : 48, opacity: 0 }}
             transition={{
-              duration: reduced ? 0 : 0.24,
+              duration: reduced ? 0 : 0.22,
               ease: [0.2, 0.8, 0.2, 1],
             }}
           >

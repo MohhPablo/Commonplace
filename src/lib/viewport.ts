@@ -36,20 +36,36 @@ export function installViewportTracking() {
       keyboard = false;
       restingHeight = Math.max(layoutHeight, window.innerHeight);
     }
+    const offsetTop = !zoomed && viewport ? Math.max(0, Math.round(viewport.offsetTop)) : 0;
+    const vvOffset = keyboard || (focused && offsetTop > 0) ? offsetTop : 0;
     root.style.setProperty(
       "--keyboard-inset",
       `${keyboard ? Math.max(0, layoutHeight - visibleBottom) : 0}px`,
     );
+    root.style.setProperty("--vv-offset-top", `${vvOffset}px`);
     root.dataset.keyboard = String(keyboard);
+  };
+  const resetWindowScroll = () => {
+    if (window.scrollX !== 0 || window.scrollY !== 0) {
+      window.scrollTo?.(0, 0);
+    }
   };
   const schedule = () => {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(update);
   };
+  const onViewportScroll = () => {
+    resetWindowScroll();
+    schedule();
+  };
   const onFocus = () => {
+    resetWindowScroll();
     schedule();
     window.clearTimeout(settle);
-    settle = window.setTimeout(schedule, 400);
+    settle = window.setTimeout(() => {
+      resetWindowScroll();
+      schedule();
+    }, 400);
   };
   const resume = () => {
     if (document.visibilityState === "visible") onFocus();
@@ -71,7 +87,7 @@ export function installViewportTracking() {
   window.addEventListener("resize", schedule);
   window.addEventListener("pageshow", onFocus);
   viewport?.addEventListener("resize", schedule);
-  viewport?.addEventListener("scroll", schedule);
+  viewport?.addEventListener("scroll", onViewportScroll);
   document.addEventListener("focusin", onFocus);
   document.addEventListener("focusout", onFocus);
   document.addEventListener("visibilitychange", resume);
@@ -88,7 +104,7 @@ export function installViewportTracking() {
     window.removeEventListener("resize", schedule);
     window.removeEventListener("pageshow", onFocus);
     viewport?.removeEventListener("resize", schedule);
-    viewport?.removeEventListener("scroll", schedule);
+    viewport?.removeEventListener("scroll", onViewportScroll);
     document.removeEventListener("focusin", onFocus);
     document.removeEventListener("focusout", onFocus);
     document.removeEventListener("visibilitychange", resume);
@@ -96,6 +112,7 @@ export function installViewportTracking() {
     document.removeEventListener("gesturechange", preventPageZoom);
     document.removeEventListener("touchstart", multiTouch);
     root.style.removeProperty("--keyboard-inset");
+    root.style.removeProperty("--vv-offset-top");
     delete root.dataset.keyboard;
   };
 }

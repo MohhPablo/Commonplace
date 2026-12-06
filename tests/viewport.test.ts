@@ -43,6 +43,9 @@ it("keeps the shell stationary and avoids only the space below the visible viewp
   field.focus();
   resize({ height: 460, offsetTop: 20 });
   expect(inset()).toBe("320px");
+  expect(
+    document.documentElement.style.getPropertyValue("--vv-offset-top"),
+  ).toBe("20px");
   expect(document.documentElement.dataset.keyboard).toBe("true");
   expect(document.documentElement.style.getPropertyValue("--app-top")).toBe("");
   expect(document.documentElement.style.getPropertyValue("--app-height")).toBe(
@@ -52,6 +55,9 @@ it("keeps the shell stationary and avoids only the space below the visible viewp
   // focusout precedes the keyboard closing; don't overwrite the resting baseline.
   resize({ height: 600, offsetTop: 0 });
   expect(inset()).toBe("200px");
+  expect(
+    document.documentElement.style.getPropertyValue("--vv-offset-top"),
+  ).toBe("0px");
   resize({ height: 800, offsetTop: 0 });
   expect(inset()).toBe("0px");
   expect(document.documentElement.dataset.keyboard).toBe("false");

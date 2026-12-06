@@ -482,13 +482,20 @@ export function Tasks() {
                 </button>
               )}
             </div>
-            <input
-              aria-label="Due date · optional"
-              type="date"
-              value={dueDate}
-              onChange={(event) => setDueDate(event.target.value)}
-              className="form-field"
-            />
+            <div className="date-input-wrap">
+              {!dueDate && (
+                <span className="date-input-placeholder" aria-hidden="true">
+                  Choose date…
+                </span>
+              )}
+              <input
+                aria-label="Due date · optional"
+                type="date"
+                value={dueDate}
+                onChange={(event) => setDueDate(event.target.value)}
+                className="form-field"
+              />
+            </div>
           </div>
           <div className="form-section">
             <span>Repeat</span>

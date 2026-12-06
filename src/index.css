@@ -406,20 +406,27 @@ textarea,
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding-top: calc(var(--safe-top) + var(--header-height));
+  padding-top: calc(
+    var(--vv-offset-top, 0px) + var(--safe-top) + var(--header-height)
+  );
   padding-bottom: calc(var(--safe-bottom) + 104px);
-  scroll-padding-block: calc(var(--safe-top) + 72px)
+  scroll-padding-block: calc(
+      var(--vv-offset-top, 0px) + var(--safe-top) + 72px
+    )
     calc(var(--safe-bottom) + 112px);
 }
 .app-header {
   position: absolute;
-  inset: 0 0 auto;
+  top: var(--vv-offset-top, 0px);
+  right: 0;
+  left: 0;
   z-index: 40;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
   height: calc(var(--safe-top) + var(--header-height));
-  padding: var(--safe-top) 12px 0 16px;
+  padding: var(--safe-top) 12px 0 18px;
   pointer-events: none;
 }
 .app-header > * {
@@ -469,17 +476,16 @@ textarea,
   mask-image: linear-gradient(to top, black 50%, transparent);
 }
 .app-header-title {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  translate: -50% 6px;
-  max-width: 50%;
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: -0.015em;
   opacity: 0;
+  translate: 0 6px;
   transition:
     opacity 200ms ease,
     translate 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -488,7 +494,7 @@ textarea,
 [data-scrolled="true"] .app-header-blur,
 [data-scrolled="true"] .app-header-title {
   opacity: 1;
-  translate: -50% 0;
+  translate: 0 0;
 }
 [data-scrolled="true"] .app-header-blur {
   translate: none;
@@ -741,12 +747,22 @@ html[data-keyboard="true"] .app-scroll {
 .search-field {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  border-radius: 12px;
-  padding-inline: 10px 4px;
+  gap: 8px;
+  min-height: 44px;
+  border-radius: 14px;
+  padding-inline: 12px 6px;
   background: var(--fill);
   color: var(--color-softink);
+  transition:
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+.search-field:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--tint);
+  background: var(--card-bg);
+}
+.search-field input:focus-visible {
+  outline: none;
 }
 .segmented {
   position: relative;
@@ -814,22 +830,25 @@ html[data-theme="dark"] .segment-thumb {
 /* ——— Sheets ——— */
 .sheet-viewport {
   position: fixed;
-  inset: 0;
+  top: var(--vv-offset-top, 0px);
+  right: 0;
+  bottom: var(--keyboard-inset);
+  left: 0;
   z-index: 9990;
   touch-action: pan-x pan-y;
 }
 .sheet-backdrop {
   position: absolute;
-  inset: 0;
+  inset: calc(var(--vv-offset-top, 0px) * -1) 0 calc(var(--keyboard-inset) * -1);
   background: rgb(0 0 0 / 28%);
 }
 .sheet-position {
   position: absolute;
   inset-inline: 8px;
-  bottom: calc(var(--keyboard-inset) + max(8px, var(--safe-bottom) - 20px));
+  bottom: max(8px, calc(var(--safe-bottom) - 20px));
   display: flex;
   flex-direction: column;
-  max-height: calc(100% - var(--keyboard-inset) - var(--safe-top) - 24px);
+  max-height: calc(100% - var(--safe-top) - 16px);
   max-width: 560px;
   margin-inline: auto;
 }
@@ -993,12 +1012,29 @@ input::-webkit-date-and-time-value {
   font-size: 16px;
   font-weight: 600;
 }
+.date-input-wrap {
+  position: relative;
+  margin-top: 8px;
+}
+.date-input-wrap .form-field {
+  margin-top: 0;
+}
+.date-input-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: 14px;
+  font-size: 17px;
+  color: var(--color-softink);
+  pointer-events: none;
+}
 .sheet-page {
   --tint: var(--color-terracotta);
 }
 .sheet-page .sheet-position {
   inset: 0;
-  max-height: calc(100% - var(--keyboard-inset));
+  max-height: 100%;
   max-width: none;
 }
 .sheet-page .sheet-panel {
@@ -1024,10 +1060,10 @@ input::-webkit-date-and-time-value {
   padding: 8px 16px max(32px, var(--safe-bottom));
 }
 html[data-keyboard="true"] .sheet-position {
-  bottom: calc(var(--keyboard-inset) + 8px);
+  bottom: 8px;
 }
 html[data-keyboard="true"] .sheet-page .sheet-position {
-  bottom: var(--keyboard-inset);
+  bottom: 0;
 }
 
 /* ——— Writing ——— */
@@ -1060,8 +1096,8 @@ html[data-theme="dark"] .writer {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: calc(56px + var(--safe-top));
-  padding: var(--safe-top) 12px 0;
+  min-height: calc(56px + var(--safe-top) + var(--vv-offset-top, 0px));
+  padding: calc(var(--safe-top) + var(--vv-offset-top, 0px)) 12px 0;
 }
 .writer-back {
   display: flex;
